@@ -3,7 +3,7 @@
 Secret Hitler QR — Lokalny serwer Wi-Fi (Offline LAN)
 Wymaga tylko standardowego Pythona 3 (zero dodatkowych bibliotek).
 Użycie:
-  python server.py           (HTTP na porcie 8000)
+  python server.py           (HTTP na porcie 8001)
   python server.py --https   (generuje lokalny certyfikat przez openssl i uruchamia HTTPS na porcie 8443)
 """
 
@@ -111,7 +111,7 @@ if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     USE_HTTPS = "--https" in sys.argv
     LOCAL_IP = get_local_ip()
-    PORT = 8443 if USE_HTTPS else 8000
+    PORT = 8443 if USE_HTTPS else 8001
 
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), SecretHitlerHandler)
 
@@ -123,7 +123,7 @@ if __name__ == "__main__":
             httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
         else:
             USE_HTTPS = False
-            PORT = 8000
+            PORT = 8001
             httpd.server_close()
             httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), SecretHitlerHandler)
 
