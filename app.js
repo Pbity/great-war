@@ -1,4 +1,4 @@
-/* SECRET HITLER // STACJE QR — LOGIKA APLIKACJI (V10) */
+/* SECRET HITLER // STACJE QR — LOGIKA APLIKACJI (V13) */
 
 const BOARD_POWERS = {
   "5-6": [
@@ -284,12 +284,18 @@ function loadSavedStations() {
       }
     }
   } catch (e) {}
-  return DEFAULT_STATIONS.map((loc, idx) => ({
+  const generated = DEFAULT_STATIONS.map((loc, idx) => ({
     id: idx + 1,
     location: loc,
     token: randomToken(10),
     sabotagedRound: 0
   }));
+  try {
+    localStorage.setItem("sh_saved_stations_v3", JSON.stringify(
+      generated.map(s => ({ id: s.id, location: s.location, token: s.token }))
+    ));
+  } catch (e) {}
+  return generated;
 }
 
 function persistStations() {
@@ -1449,8 +1455,12 @@ function processShopPurchase(player, itemId, target1, target2) {
   const cfg = state.shopConfig[itemId];
   if (!item || !cfg || !cfg.enabled) return;
 
-  if (item.fascistOnly && player.role !== "FASCIST") {
+  if (item.fascistOnly && player.role !== "FASCIST" && player.role !== "HITLER") {
     addPrivateLog(player, "Brak uprawnień do tego przedmiotu.");
+    return;
+  }
+  if (itemId === "fascist_contact_hitler" && player.role !== "FASCIST") {
+    addPrivateLog(player, "Ten przedmiot jest dostępny tylko dla zwykłych Faszystów.");
     return;
   }
   if (cfg.remaining <= 0) {
@@ -1781,6 +1791,27 @@ function formatTime(sec) {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function syncSelectOptions(sel, items, includeEmpty = false) {
+  if (!sel) return;
+  const sig = (includeEmpty ? "__empty__|" : "") + items.map(it => `${it.value}:${it.label}`).join("|");
+  if (sel.dataset.optSig === sig) return;
+  const prev = sel.value;
+  let html = includeEmpty ? `<option value="">-- wybierz --</option>` : "";
+  html += items.map(it => `<option value="${it.value}">${it.label}</option>`).join("");
+  sel.innerHTML = html;
+  sel.dataset.optSig = sig;
+  if (prev && items.some(it => String(it.value) === String(prev))) {
+    sel.value = prev;
+  }
+}
+
+let lastShopRenderKey = "";
+let shopTargetSelections = {};
+
+function rememberShopTarget(key, val) {
+  shopTargetSelections[key] = val;
+}
+
 function renderAll() {
   renderHostView();
   renderPhoneView();
@@ -2034,13 +2065,11 @@ function renderHostBetsSummary(betsPanel) {
 function renderPhoneView() {
   if (connMode === "DEMO") {
     const sel = document.getElementById("demo-player-select");
-    const prev = sel.value;
-    sel.innerHTML = state.players.map(p => `<option value="${p.id}">${p.name} (${p.alive ? "ŻYWY" : "MARTWY"} | ${p.points} PKT)</option>`).join("");
+    syncSelectOptions(sel, state.players.map(p => ({ value: p.id, label: `${p.name} (${p.alive ? "ŻYWY" : "MARTWY"} | ${p.points} PKT)` })));
     if (myPlayerId) sel.value = myPlayerId;
-    else if (prev) sel.value = prev;
 
     const anySel = document.getElementById("demo-any-station-select");
-    anySel.innerHTML = state.stations.map(s => `<option value="${s.id}">#${s.id} — ${s.location}</option>`).join("");
+    syncSelectOptions(anySel, state.stations.map(s => ({ value: s.id, label: `#${s.id} — ${s.location}` })));
   }
 
   const player = state.players.find(p => p.id === myPlayerId);
@@ -2079,9 +2108,7 @@ function renderPhoneView() {
         ghostBox.style.display = "block";
         document.getElementById("ghost-points-count").textContent = player.ghostPoints;
         const gSel = document.getElementById("ghost-target-select");
-        const prevG = gSel.value;
-        gSel.innerHTML = state.players.filter(p => p.alive).map(p => `<option value="${p.id}">${p.name}</option>`).join("");
-        if (prevG) gSel.value = prevG;
+        syncSelectOptions(gSel, state.players.filter(p => p.alive).map(p => ({ value: p.id, label: p.name })));
       } else {
         ghostBox.style.display = "none";
       }
@@ -2095,10 +2122,8 @@ function renderPhoneView() {
       betsPanel.style.display = "block";
       const hSel = document.getElementById("bet-hitler-select");
       const savedBet = (state.deadBets && state.deadBets[player.id]) ? state.deadBets[player.id] : null;
-      const prevH = hSel.value || (savedBet ? savedBet.hitlerId : "");
-      hSel.innerHTML = `<option value="">-- wybierz --</option>` +
-        state.players.filter(p => p.id !== player.id).map(p => `<option value="${p.id}">${p.name}</option>`).join("");
-      if (prevH) hSel.value = prevH;
+      syncSelectOptions(hSel, state.players.filter(p => p.id !== player.id).map(p => ({ value: p.id, label: p.name })), true);
+      if (!hSel.value && savedBet && savedBet.hitlerId) hSel.value = savedBet.hitlerId;
 
       const fGrid = document.getElementById("bet-fascists-grid");
       const checkedIds = new Set(
@@ -2186,34 +2211,19 @@ function renderPhoneView() {
     }
   } else if (player.completedRound === state.round) {
     taskBox.innerHTML = `<strong>ZADANIE ZALICZONE</strong><br>Stacja ${assignedLabel} została zaliczona w tej rundzie.`;
-  } else if (player.role === "FASCIST" && state.settings.fascistFreeChoiceEnabled) {
-    taskBox.innerHTML = `<strong>PRZYDZIAŁ ALIBI (RUNDA ${state.round}):</strong><br>STACJA ${assignedLabel}<br><span style="font-size:0.75rem;">Jako Faszysta możesz ją zignorować i wybrać dowolny inny kod QR.</span>`;
   } else {
     taskBox.innerHTML = `<strong>CEL NA RUNDĘ ${state.round}:</strong><br>STACJA ${assignedLabel}`;
   }
 
-  // Panel swobodnego wyboru stacji dla zwykłych Faszystów
+  // Panel swobodnego wyboru stacji ukryty (ochrona przed podglądaniem ekranu)
   const fasBox = document.getElementById("phone-fascist-station-box");
-  if (player.alive && player.role === "FASCIST" && state.settings.fascistFreeChoiceEnabled) {
-    fasBox.style.display = "block";
-    if (player.lastScannedStationId) {
-      const prevLabel = formatStationForPlayer(player.lastScannedStationId, player);
-      fasBox.innerHTML = `<strong>SWOBODNY WYBÓR FASZYSTY:</strong><br>Możesz zeskanować <strong>dowolną</strong> stację QR (+1 PKT).<br><strong>PREMIA +2 PKT:</strong> Ponowne zeskanowanie stacji <strong>${prevLabel}</strong> w tej rundzie da dodatkowy punkt (po czym licznik się wyzeruje).`;
-    } else {
-      fasBox.innerHTML = `<strong>SWOBODNY WYBÓR FASZYSTY:</strong><br>Nie musisz iść do wylosowanej stacji — możesz zeskanować <strong>dowolny</strong> kod QR w domu (+1 PKT). Jeśli wrócisz do tego samego kodu w kolejnej rundzie, zdobędziesz <strong>+2 PKT</strong>.`;
-    }
-  } else {
-    fasBox.style.display = "none";
-  }
+  if (fasBox) fasBox.style.display = "none";
 
   const wPanel = document.getElementById("hidden-weapon-panel");
   if (player.foundWeapon && !state.weaponUsed && player.alive) {
     wPanel.style.display = "block";
     const wSel = document.getElementById("weapon-target-select");
-    const prevW = wSel.value;
-    wSel.innerHTML = state.players.filter(p => p.alive && p.id !== player.id)
-      .map(p => `<option value="${p.id}">${p.name}</option>`).join("");
-    if (prevW) wSel.value = prevW;
+    syncSelectOptions(wSel, state.players.filter(p => p.alive && p.id !== player.id).map(p => ({ value: p.id, label: p.name })));
     const inDebate = (state.phase !== "CHORES");
     document.getElementById("btn-use-weapon").disabled = inDebate;
     document.getElementById("btn-destroy-weapon").disabled = inDebate;
@@ -2233,11 +2243,14 @@ function renderPhoneShop(player) {
   const notice = document.getElementById("phone-shop-notice");
   const list = document.getElementById("phone-shop-list");
   const transferPanel = document.getElementById("phone-transfer-panel");
-  list.innerHTML = "";
 
   if (!player.alive) {
     transferPanel.style.display = "none";
     notice.textContent = "Sklep jest niedostępny dla wyeliminowanych graczy.";
+    if (lastShopRenderKey !== "DEAD") {
+      list.innerHTML = "";
+      lastShopRenderKey = "DEAD";
+    }
     return;
   }
 
@@ -2248,7 +2261,7 @@ function renderPhoneShop(player) {
     const tSel = document.getElementById("transfer-target-select");
     const tBtn = document.getElementById("btn-send-transfer");
     const others = state.players.filter(p => p.alive && p.id !== player.id);
-    tSel.innerHTML = others.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+    syncSelectOptions(tSel, others.map(p => ({ value: p.id, label: p.name })));
 
     if (state.round < 2) {
       tStatus.textContent = "Trwa 1. runda — przelewy odblokują się od 2. rundy (na laptopie kliknij NASTĘPNA RUNDA po zakończeniu tury).";
@@ -2283,28 +2296,46 @@ function renderPhoneShop(player) {
   const aliveOthers = state.players.filter(p => p.alive && p.id !== player.id);
   const aliveAll = state.players.filter(p => p.alive);
 
+  const shopKey = JSON.stringify({
+    pid: player.id,
+    role: player.role,
+    pts: player.points,
+    locked,
+    usedCompare: player.usedCompare,
+    boardSize: state.settings.boardSize,
+    hideLib: state.settings.hideDescForLiberals,
+    hideFas: state.settings.hideDescForFascists,
+    aliveIds: aliveAll.map(p => p.id + ":" + p.name),
+    stations: state.stations.map(s => s.id + ":" + s.location),
+    shopCfg: state.shopConfig
+  });
+
+  if (shopKey === lastShopRenderKey) return;
+  lastShopRenderKey = shopKey;
+  list.innerHTML = "";
+
   SHOP_CATALOG.forEach(item => {
     const cfg = state.shopConfig[item.id];
     if (!cfg || !cfg.enabled) return;
-    if (item.fascistOnly && player.role !== "FASCIST") return;
-    if (item.id === "fascist_contact_hitler" && state.settings.boardSize === "5-6") return;
+    if (item.fascistOnly && player.role !== "FASCIST" && player.role !== "HITLER") return;
+    if (item.id === "fascist_contact_hitler" && (player.role !== "FASCIST" || state.settings.boardSize === "5-6")) return;
 
     const div = document.createElement("div");
     div.className = "shop-item" + (item.fascistOnly ? " fascist-only" : "");
 
     let targetInputs = "";
     if (item.needsTarget === "player") {
-      targetInputs = `<select id="shop-t1-${item.id}" style="margin-bottom:8px;">${aliveOthers.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}</select>`;
+      targetInputs = `<select id="shop-t1-${item.id}" style="margin-bottom:8px;" onchange="rememberShopTarget('t1-${item.id}', this.value)">${aliveOthers.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}</select>`;
     } else if (item.needsTarget === "player_self") {
-      targetInputs = `<select id="shop-t1-${item.id}" style="margin-bottom:8px;">${aliveAll.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}</select>`;
+      targetInputs = `<select id="shop-t1-${item.id}" style="margin-bottom:8px;" onchange="rememberShopTarget('t1-${item.id}', this.value)">${aliveAll.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}</select>`;
     } else if (item.needsTarget === "station") {
-      targetInputs = `<select id="shop-t1-${item.id}" style="margin-bottom:8px;">${state.stations.map(s => `<option value="${s.id}">${formatStationForPlayer(s.id, player)}</option>`).join("")}</select>`;
+      targetInputs = `<select id="shop-t1-${item.id}" style="margin-bottom:8px;" onchange="rememberShopTarget('t1-${item.id}', this.value)">${state.stations.map(s => `<option value="${s.id}">${formatStationForPlayer(s.id, player)}</option>`).join("")}</select>`;
     } else if (item.needsTarget === "two_players") {
       const opts = aliveOthers.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
       targetInputs = `
         <div style="display:flex; gap:6px; margin-bottom:8px;">
-          <select id="shop-t1-${item.id}">${opts}</select>
-          <select id="shop-t2-${item.id}">${opts}</select>
+          <select id="shop-t1-${item.id}" onchange="rememberShopTarget('t1-${item.id}', this.value)">${opts}</select>
+          <select id="shop-t2-${item.id}" onchange="rememberShopTarget('t2-${item.id}', this.value)">${opts}</select>
         </div>
       `;
     }
@@ -2322,6 +2353,11 @@ function renderPhoneShop(player) {
       <button class="btn btn-sm ${item.fascistOnly ? "btn-fascist" : ""}" style="width:100%;" ${canBuy ? "" : "disabled"} onclick="buyShopItem('${item.id}')">${btnText}</button>
     `;
     list.appendChild(div);
+
+    const s1 = document.getElementById("shop-t1-" + item.id);
+    if (s1 && shopTargetSelections["t1-" + item.id]) s1.value = shopTargetSelections["t1-" + item.id];
+    const s2 = document.getElementById("shop-t2-" + item.id);
+    if (s2 && shopTargetSelections["t2-" + item.id]) s2.value = shopTargetSelections["t2-" + item.id];
   });
 }
 

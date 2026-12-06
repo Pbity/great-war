@@ -1,6 +1,4 @@
-SECRET HITLER // STACJE QR — WERSJA 10 (POPRAWIONA)
-===================================================
+SECRET HITLER // STACJE QR — WERSJA 13
+======================================
 
-- Naprawiono nadmiarowy znacznik zamykający </div> w index.html, który psuł układ zakładki Ustawień i widoku telefonu.
-- Naprawiono synchronizację zmian po odblokowaniu Ustawień PIN-em na innym urządzeniu (klient wysyła teraz zmiany do hosta przez SYNC_CONFIG).
-- Postęp gracza powiązany z nickiem (spójne ID także przy ręcznym dodawaniu graczy przez hosta).
+- Ukryto czerwony komunikat "SWOBODNY WYBÓR FASZYSTY" oraz dopisek "PRZYDZIAŁ ALIBI / Jako Faszysta..." w zakładce ZADANIE QR, dzięki czemu ekran Faszysty wygląda z daleka identycznie jak ekran Liberała (mechanika swobodnego wyboru i premii +2 PKT nadal działa w tle).
