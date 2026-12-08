@@ -1,4 +1,4 @@
-/* SECRET HITLER // STACJE QR — LOGIKA APLIKACJI (V13) */
+/* SECRET HITLER // STACJE QR — LOGIKA APLIKACJI (V17) */
 
 const BOARD_POWERS = {
   "5-6": [
@@ -332,7 +332,8 @@ let state = {
     startingPointEnabled: false,
     liberalCatchupEnabled: false,
     hideDescForLiberals: false,
-    hideDescForFascists: false
+    hideDescForFascists: false,
+    traceTimeMode: "half"
   },
   liberalPolicies: 0,
   fascistPolicies: 0,
@@ -358,7 +359,13 @@ let state = {
   flippedVotes: {},
   disinfoRound: 0,
   bufferedEliminations: [],
-  publicLogs: []
+  publicLogs: [],
+  gameId: "",
+  gameStartedAt: null,
+  gameEndedAt: null,
+  weaponDestroyed: false,
+  telemetryEvents: [],
+  errorLogs: []
 };
 
 let connMode = "NONE";
@@ -469,6 +476,7 @@ function broadcastState(skipRenderAll = false) {
   } else if (connMode === "LAN_HOST") {
     fetch("/api/state", {
       method: "POST",
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(state)
     }).catch(() => {});
@@ -484,9 +492,13 @@ function sendActionToHost(action) {
   } else if (connMode === "LAN_CLIENT") {
     fetch("/api/action", {
       method: "POST",
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(action)
-    }).then(() => pollLanState()).catch(() => {});
+    }).then(() => {
+      pollLanState();
+      setTimeout(pollLanState, 450);
+    }).catch(() => {});
   }
 }
 
@@ -593,7 +605,7 @@ function joinOnlineRoom() {
 
 /* ==================== TRYB 3: SERWER LAN (PYTHON) ==================== */
 function checkLanServer() {
-  fetch("/api/ping")
+  return fetch("/api/ping", { cache: "no-store" })
     .then(r => r.json())
     .then(data => {
       if (data && data.ok) {
@@ -601,32 +613,58 @@ function checkLanServer() {
         const box = document.getElementById("lan-status-box");
         box.innerHTML = `<strong>SERWER LAN AKTYWNY</strong> — adres: <code>${data.url || window.location.origin}</code>`;
         if (!state.settings.baseUrl) state.settings.baseUrl = window.location.origin + "/";
+        return true;
       }
+      return false;
     })
     .catch(() => {
       lanAvailable = false;
       const box = document.getElementById("lan-status-box");
       box.innerHTML = "Lokalny serwer Python nieaktywny (uruchom <code>server.py</code>).";
+      return false;
     });
 }
 
-function hostLanRoom() {
+function hostLanRoom(restoreExisting = false) {
   if (!lanAvailable) {
-    alert("Uruchom najpierw plik server.py (lub start_lan.bat / start_lan.sh) na laptopie.");
+    if (!restoreExisting) alert("Uruchom najpierw plik server.py (lub start_lan.bat / start_lan.sh) na laptopie.");
     return;
   }
-  const lanPinVal = document.getElementById("lan-host-pin").value.trim();
+  const lanPinInput = document.getElementById("lan-host-pin");
+  const lanPinVal = restoreExisting
+    ? (localStorage.getItem("sh_last_pin") || "")
+    : (lanPinInput ? lanPinInput.value.trim() : "");
+
   connMode = "LAN_HOST";
   configUnlockedByPin = true;
   unlockedPinValue = lanPinVal;
-  state.settings.hostSettingsPin = lanPinVal;
-  state.roomCode = "LAN-WIFI";
-  updateConnectionBadge("LAN HOST (SERWER PYTHON)");
-  renderHostJoinQr();
-  broadcastState();
-  if (lanPollInterval) clearInterval(lanPollInterval);
-  lanPollInterval = setInterval(pollLanActionsForHost, 1200);
-  switchView("host");
+  localStorage.setItem("sh_last_mode", "LAN_HOST");
+  localStorage.setItem("sh_last_pin", lanPinVal);
+
+  const finishHostSetup = () => {
+    state.settings.hostSettingsPin = lanPinVal;
+    state.roomCode = "LAN-WIFI";
+    updateConnectionBadge("LAN HOST (SERWER PYTHON)");
+    renderHostJoinQr();
+    broadcastState();
+    if (lanPollInterval) clearInterval(lanPollInterval);
+    lanPollInterval = setInterval(pollLanActionsForHost, 400);
+    switchView("host");
+  };
+
+  if (restoreExisting) {
+    fetch("/api/state", { cache: "no-store" })
+      .then(r => r.json())
+      .then(data => {
+        if (data && Array.isArray(data.players) && data.settings) {
+          state = data;
+        }
+        finishHostSetup();
+      })
+      .catch(() => finishHostSetup());
+  } else {
+    finishHostSetup();
+  }
 }
 
 function joinLanRoom() {
@@ -651,7 +689,7 @@ function joinLanRoom() {
   updateConnectionBadge("LAN GRACZ: " + name);
   sendActionToHost({ type: "JOIN", id: myPlayerId, name });
   if (lanPollInterval) clearInterval(lanPollInterval);
-  lanPollInterval = setInterval(pollLanState, 1200);
+  lanPollInterval = setInterval(pollLanState, 400);
   pollLanState();
   if (pendingScanToken) setTimeout(() => processScannedToken(pendingScanToken), 700);
   switchView("phone");
@@ -659,7 +697,7 @@ function joinLanRoom() {
 
 function pollLanActionsForHost() {
   if (connMode !== "LAN_HOST") return;
-  fetch("/api/actions")
+  fetch("/api/actions", { cache: "no-store" })
     .then(r => r.json())
     .then(data => {
       if (data && Array.isArray(data.actions) && data.actions.length > 0) {
@@ -671,7 +709,7 @@ function pollLanActionsForHost() {
 
 function pollLanState() {
   if (connMode !== "LAN_CLIENT") return;
-  fetch("/api/state")
+  fetch("/api/state", { cache: "no-store" })
     .then(r => r.json())
     .then(data => {
       if (data && data.players) {
@@ -680,6 +718,43 @@ function pollLanState() {
       }
     })
     .catch(() => {});
+}
+
+function forceSyncNow() {
+  if (connMode === "LAN_CLIENT") {
+    pollLanState();
+  } else if (connMode === "LAN_HOST") {
+    pollLanActionsForHost();
+  } else if (connMode === "PEER_CLIENT") {
+    if (!clientConn || !clientConn.open) {
+      const lastRoom = localStorage.getItem("sh_last_room");
+      const lastName = localStorage.getItem("sh_last_name");
+      if (lastRoom && lastName) {
+        document.getElementById("peer-room-input").value = lastRoom;
+        document.getElementById("peer-player-name").value = lastName;
+        joinOnlineRoom();
+      }
+    }
+  }
+}
+
+function logoutSession() {
+  localStorage.removeItem("sh_last_mode");
+  localStorage.removeItem("sh_last_room");
+  localStorage.removeItem("sh_last_pin");
+  if (lanPollInterval) {
+    clearInterval(lanPollInterval);
+    lanPollInterval = null;
+  }
+  if (peerInstance) {
+    try { peerInstance.destroy(); } catch (e) {}
+    peerInstance = null;
+  }
+  clientConn = null;
+  connMode = "NONE";
+  myPlayerId = null;
+  updateConnectionBadge("NIEAKTYWNE");
+  switchView("lobby");
 }
 
 function canEditSettings() {
@@ -829,6 +904,160 @@ function createPlayerObj(id, name) {
   };
 }
 
+function recordTelemetry(type, details = {}) {
+  if (!Array.isArray(state.telemetryEvents)) state.telemetryEvents = [];
+  state.telemetryEvents.push(Object.assign({
+    ts: new Date().toISOString(),
+    round: state.round,
+    phase: state.phase,
+    timerSec: state.timerSeconds,
+    type
+  }, details));
+}
+
+function recordErrorLog(source, message, detail = "") {
+  if (!Array.isArray(state.errorLogs)) state.errorLogs = [];
+  if (state.errorLogs.length >= 60) return;
+  state.errorLogs.push({
+    ts: new Date().toISOString(),
+    round: state.round,
+    phase: state.phase,
+    source: String(source || "unknown"),
+    message: String(message || ""),
+    detail: String(detail || "").slice(0, 300)
+  });
+}
+
+function exportGameReportJson() {
+  const overrideEl = document.getElementById("export-winner-override");
+  const noteEl = document.getElementById("export-host-note");
+  const winnerOverride = overrideEl ? overrideEl.value.trim() : "";
+  const hostNote = noteEl ? noteEl.value.trim() : "";
+
+  const nowIso = new Date().toISOString();
+  const startedMs = state.gameStartedAt ? Date.parse(state.gameStartedAt) : null;
+  const endedMs = state.gameEndedAt ? Date.parse(state.gameEndedAt) : Date.now();
+  const durationSeconds = startedMs ? Math.max(0, Math.round((endedMs - startedMs) / 1000)) : null;
+
+  const byFaction = {
+    LIBERAL: { players: 0, aliveAtEnd: 0, pointsLeft: 0, scansTotal: 0, scansScored: 0, itemsBought: 0, pointsSpent: 0, transfersSent: 0, transfersReceived: 0 },
+    FASCIST: { players: 0, aliveAtEnd: 0, pointsLeft: 0, scansTotal: 0, scansScored: 0, itemsBought: 0, pointsSpent: 0, transfersSent: 0, transfersReceived: 0 },
+    HITLER: { players: 0, aliveAtEnd: 0, pointsLeft: 0, scansTotal: 0, scansScored: 0, itemsBought: 0, pointsSpent: 0, transfersSent: 0, transfersReceived: 0 }
+  };
+
+  const roleById = {};
+  (state.players || []).forEach(p => {
+    const r = byFaction[p.role] ? p.role : "LIBERAL";
+    roleById[p.id] = r;
+    byFaction[r].players += 1;
+    if (p.alive) byFaction[r].aliveAtEnd += 1;
+    byFaction[r].pointsLeft += (Number(p.points) || 0);
+  });
+
+  (state.scanHistory || []).forEach(s => {
+    const r = roleById[s.playerId];
+    if (r && byFaction[r]) {
+      byFaction[r].scansTotal += 1;
+      if (s.scored) byFaction[r].scansScored += 1;
+    }
+  });
+
+  const itemCounts = {};
+  (state.purchaseHistory || []).forEach(h => {
+    itemCounts[h.itemName] = (itemCounts[h.itemName] || 0) + 1;
+    const r = h.role || roleById[h.playerId];
+    if (r && byFaction[r]) {
+      byFaction[r].itemsBought += 1;
+      byFaction[r].pointsSpent += (Number(h.cost) || 0);
+    }
+  });
+
+  (state.transferHistory || []).forEach(t => {
+    if (t.senderRole && byFaction[t.senderRole]) byFaction[t.senderRole].transfersSent += 1;
+    if (t.targetRole && byFaction[t.targetRole]) byFaction[t.targetRole].transfersReceived += 1;
+  });
+
+  const safeSettings = Object.assign({}, state.settings);
+  delete safeSettings.hostSettingsPin;
+
+  const report = {
+    schemaVersion: "1.0",
+    appVersion: "v17",
+    exportedAt: nowIso,
+    hostNote,
+    game: {
+      gameId: state.gameId || ("SH-MANUAL-" + Date.now().toString(36).toUpperCase()),
+      connMode,
+      roomCode: state.roomCode,
+      started: state.started,
+      startedAt: state.gameStartedAt,
+      endedAt: state.gameEndedAt || (winnerOverride ? nowIso : null),
+      durationSeconds,
+      roundsPlayed: state.round,
+      finalPhase: state.phase,
+      winner: winnerOverride || state.winner || "BRAK / W TRAKCIE",
+      winnerSource: winnerOverride ? "MANUAL_OVERRIDE" : (state.winner ? "AUTO" : "NONE"),
+      liberalPolicies: state.liberalPolicies,
+      fascistPolicies: state.fascistPolicies,
+      electionTracker: state.electionTracker,
+      stationsCount: (state.stations || []).length,
+      weapon: {
+        enabled: Boolean(state.settings && state.settings.hiddenWeaponEnabled),
+        stationId: state.weaponStationId,
+        claimed: Boolean(state.weaponClaimed),
+        used: Boolean(state.weaponUsed),
+        destroyed: Boolean(state.weaponDestroyed)
+      }
+    },
+    balanceSummary: {
+      byFaction,
+      itemCounts,
+      totalScans: (state.scanHistory || []).length,
+      totalScoredScans: (state.scanHistory || []).filter(s => s.scored).length,
+      totalPurchases: (state.purchaseHistory || []).length,
+      totalTransfers: (state.transferHistory || []).length,
+      totalErrors: (state.errorLogs || []).length
+    },
+    settings: safeSettings,
+    shopConfig: state.shopConfig,
+    players: (state.players || []).map(p => ({
+      id: p.id,
+      name: p.name,
+      role: p.role,
+      alive: p.alive,
+      pointsLeft: p.points,
+      usedCompare: p.usedCompare,
+      foundWeapon: p.foundWeapon,
+      ghostScans: p.ghostScans,
+      ghostPoints: p.ghostPoints
+    })),
+    deadBets: state.deadBets || {},
+    scanHistory: state.scanHistory || [],
+    purchaseHistory: state.purchaseHistory || [],
+    transferHistory: state.transferHistory || [],
+    telemetryEvents: state.telemetryEvents || [],
+    errorLogs: state.errorLogs || []
+  };
+
+  const d = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}`;
+  const filename = `secret_hitler_raport_${stamp}.json`;
+
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  const stEl = document.getElementById("export-status-text");
+  if (stEl) stEl.textContent = `Pobrano plik ${filename} (${report.telemetryEvents.length} zdarzeń, ${report.errorLogs.length} błędów).`;
+}
+
 function addPublicLog(text) {
   const time = new Date().toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" });
   state.publicLogs.unshift(`[${time} | R${state.round}] ${text}`);
@@ -904,8 +1133,18 @@ function startGameAndAssignRoles() {
   state.weaponStationId = state.settings.hiddenWeaponEnabled ? (Math.floor(Math.random() * stCount) + 1) : null;
   state.weaponClaimed = false;
   state.weaponUsed = false;
+  state.weaponDestroyed = false;
   state.deadBets = {};
+  state.gameId = "SH-" + Date.now().toString(36).toUpperCase();
+  state.gameStartedAt = new Date().toISOString();
+  state.gameEndedAt = null;
+  state.telemetryEvents = [];
+  state.errorLogs = [];
   lastKnownAliveMap = {};
+  const ovEl = document.getElementById("export-winner-override");
+  if (ovEl) ovEl.value = "";
+  const ntEl = document.getElementById("export-host-note");
+  if (ntEl) ntEl.value = "";
 
 
 
@@ -934,6 +1173,12 @@ function startGameAndAssignRoles() {
   });
 
   assignStationsForRound();
+  recordTelemetry("GAME_START", {
+    playersCount: n,
+    boardSize: state.settings.boardSize,
+    stationsCount: stCount,
+    weaponStationId: state.weaponStationId
+  });
   addPublicLog(`Rozpoczęto nową grę (${n} graczy, plansza ${state.settings.boardSize}, ${stCount} stacji QR).`);
   broadcastState();
 }
@@ -1021,6 +1266,7 @@ function nextRound() {
   state.flippedVotes = {};
   state.wiretaps = state.wiretaps.filter(w => w.expiresRound >= state.round);
   assignStationsForRound();
+  recordTelemetry("NEXT_ROUND", { round: state.round });
   addPublicLog(`Rozpoczęto Rundę ${state.round}. Przydzielono nowe stacje QR.`);
   broadcastState();
 }
@@ -1029,13 +1275,17 @@ function nextRound() {
 function togglePolicy(type, index) {
   if (type === "LIBERAL") {
     state.liberalPolicies = (state.liberalPolicies === index + 1) ? index : index + 1;
+    recordTelemetry("POLICY_ENACTED", { policyType: "LIBERAL", liberalPolicies: state.liberalPolicies, fascistPolicies: state.fascistPolicies });
     if (state.liberalPolicies >= 5) {
       state.winner = "ZWYCIĘSTWO LIBERAŁÓW (5 USTAW LIBERALNYCH)";
+      if (!state.gameEndedAt) state.gameEndedAt = new Date().toISOString();
+      recordTelemetry("GAME_END", { winner: state.winner });
       addPublicLog(state.winner);
     }
   } else {
     const prevFas = state.fascistPolicies;
     state.fascistPolicies = (state.fascistPolicies === index + 1) ? index : index + 1;
+    recordTelemetry("POLICY_ENACTED", { policyType: "FASCIST", liberalPolicies: state.liberalPolicies, fascistPolicies: state.fascistPolicies });
     if (state.settings.liberalCatchupEnabled && state.fascistPolicies > prevFas) {
       state.players.forEach(p => {
         if (p.alive && p.role === "LIBERAL") {
@@ -1047,6 +1297,8 @@ function togglePolicy(type, index) {
     }
     if (state.fascistPolicies >= 6) {
       state.winner = "ZWYCIĘSTWO FASZYSTÓW (6 USTAW FASZYSTOWSKICH)";
+      if (!state.gameEndedAt) state.gameEndedAt = new Date().toISOString();
+      recordTelemetry("GAME_END", { winner: state.winner });
       addPublicLog(state.winner);
     }
   }
@@ -1093,6 +1345,7 @@ function tallyVotes() {
   state.flippedVotes = {};
   state.votingOpen = false;
   const passed = ja > nein;
+  recordTelemetry("VOTE_TALLY", { ja, nein, passed });
   const resText = `WYNIK GŁOSOWANIA: JA ${ja} — NEIN ${nein}. Rząd ${passed ? "PRZYJĘTY" : "ODRZUCONY"}.`;
   state.lastVoteSummary = resText;
   addPublicLog(resText);
@@ -1105,9 +1358,12 @@ function manualExecute(playerId) {
   if (!p) return;
   if (!confirm(`Czy na pewno przeprowadzić EGZEKUCJĘ na graczu ${p.name}?`)) return;
   p.alive = false;
+  recordTelemetry("MANUAL_EXECUTION", { targetId: p.id, targetRole: p.role });
   addPublicLog(`EGZEKUCJA: Gracz ${p.name} został wyeliminowany z gry.`);
   if (p.role === "HITLER") {
     state.winner = `ZWYCIĘSTWO LIBERAŁÓW — ${p.name} BYŁ HITLEREM!`;
+    if (!state.gameEndedAt) state.gameEndedAt = new Date().toISOString();
+    recordTelemetry("GAME_END", { winner: state.winner });
     addPublicLog(state.winner);
   }
   broadcastState();
@@ -1138,16 +1394,20 @@ function executeEliminationItem(el) {
   const target = state.players.find(p => p.id === el.targetId);
   if (!target || !target.alive) return false;
   if (state.shields[target.id] === state.round) {
+    recordTelemetry("ELIMINATION_RESOLVED", { reason: el.reason, targetId: target.id, targetRole: target.role, blockedByShield: true });
     addPublicLog("TAJNY ZAMACH ZABLOKOWANY: Tarcza Ochronna uratowała jednego z graczy.");
     addPrivateLog(target, "Twoja Tarcza Ochronna zablokowała zamach w tej rundzie.");
     return true;
   } else {
     target.alive = false;
+    recordTelemetry("ELIMINATION_RESOLVED", { reason: el.reason, targetId: target.id, targetRole: target.role, blockedByShield: false });
     playDeathSound();
     addPublicLog(`TAJNA ELIMINACJA: Gracz ${target.name} został wyeliminowany.`);
     addPrivateLog(target, "ZOSTAŁEŚ WYELIMINOWANY! Nie możesz się odzywać ani brać udziału w obradach.");
     if (target.role === "HITLER") {
       state.winner = `ZWYCIĘSTWO LIBERAŁÓW — ${target.name} BYŁ HITLEREM!`;
+      if (!state.gameEndedAt) state.gameEndedAt = new Date().toISOString();
+      recordTelemetry("GAME_END", { winner: state.winner });
       addPublicLog(state.winner);
     }
     return true;
@@ -1180,6 +1440,11 @@ function resolveEliminations() {
 /* ==================== OBSŁUGA AKCJI OD GRACZY ==================== */
 function handleHostAction(action) {
   if (!action || !action.type) return;
+
+  if (action.type === "REPORT_ERROR") {
+    recordErrorLog(action.source || ("client:" + (action.playerId || "?")), action.message, action.detail);
+    return;
+  }
 
   if (action.type === "SYNC_CONFIG") {
     const expected = String((state.settings && state.settings.hostSettingsPin) || "").trim();
@@ -1295,13 +1560,6 @@ function handleHostAction(action) {
 
     const isActuallyFascist = (player.role === "FASCIST" || player.role === "HITLER");
     const hasFalseTrail = (player.falseTrailRound === state.round);
-    state.scanHistory.push({
-      round: state.round,
-      playerId: player.id,
-      stationId: station.id,
-      isFascist: hasFalseTrail ? !isActuallyFascist : isActuallyFascist,
-      fake: hasFalseTrail
-    });
 
     state.wiretaps.forEach(w => {
       if (w.stationId === station.id && w.expiresRound >= state.round && w.ownerId !== player.id) {
@@ -1319,11 +1577,14 @@ function handleHostAction(action) {
       addPrivateLog(player, `ZNALAZŁEŚ UKRYTĄ BROŃ na stacji #${station.id}. Zniknęła ze stacji — możesz jej użyć lub zniszczyć ją w zakładce ZADANIE QR.`);
     }
 
+    let scored = false;
+
     // Mechanika Faszystów: swobodny wybór stacji + premia +1 PKT za powtórzenie tego samego kodu
     if (state.settings.fascistFreeChoiceEnabled && player.role === "FASCIST") {
       if (player.completedRound === state.round) {
         addPrivateLog(player, `W rundzie ${state.round} zdobyłeś już punkty za skanowanie QR (limit 1 punktowany skan na rundę).`);
       } else {
+        scored = true;
         player.completedRound = state.round;
         if (player.lastScannedStationId === station.id) {
           player.points += 2;
@@ -1335,14 +1596,11 @@ function handleHostAction(action) {
           addPrivateLog(player, `Wybrano i zeskanowano stację #${station.id}. Otrzymujesz +1 PKT Wpływu. Ponowne zeskanowanie #${station.id} w kolejnej rundzie da +2 PKT.`);
         }
       }
-      broadcastState();
-      return;
-    }
-
-    if (station.id === player.assignedStation) {
+    } else if (station.id === player.assignedStation) {
       if (player.completedRound === state.round) {
         addPrivateLog(player, `Zadanie w rundzie ${state.round} zostało już wcześniej zaliczone.`);
       } else {
+        scored = true;
         player.completedRound = state.round;
         player.points += 1;
         addPrivateLog(player, `Zaliczono stację #${station.id}. Otrzymujesz +1 PKT Wpływu.`);
@@ -1350,6 +1608,30 @@ function handleHostAction(action) {
     } else {
       addPrivateLog(player, `Zeskanowano stację #${station.id}, ale Twoim celem była stacja #${player.assignedStation}.`);
     }
+
+    const durationSec = Math.max(1, Number(state.settings.choresDuration) || 120);
+    const remainingSec = Math.max(0, Number(state.timerSeconds) || 0);
+    const elapsedSec = Math.max(0, durationSec - remainingSec);
+
+    state.scanHistory.push({
+      round: state.round,
+      playerId: player.id,
+      stationId: station.id,
+      isFascist: hasFalseTrail ? !isActuallyFascist : isActuallyFascist,
+      fake: hasFalseTrail,
+      scored: scored,
+      elapsedSec: elapsedSec,
+      remainingSec: remainingSec,
+      durationSec: durationSec
+    });
+    recordTelemetry("SCAN_QR", {
+      playerId: player.id,
+      role: player.role,
+      stationId: station.id,
+      assignedStation: player.assignedStation,
+      scored,
+      elapsedSec
+    });
 
     broadcastState();
     return;
@@ -1379,7 +1661,9 @@ function handleHostAction(action) {
       return;
     }
     state.weaponUsed = true;
+    state.weaponDestroyed = true;
     player.foundWeapon = false;
+    recordTelemetry("WEAPON_DESTROY", { playerId: player.id, role: player.role });
     addPrivateLog(player, "ZNISZCZONO BROŃ: Ukryta broń została trwale usunięta z gry.");
     if (state.settings.announceWeaponDestroy) {
       addPublicLog("KOMUNIKAT: Ktoś odnalazł i trwale ZNISZCZYŁ ukrytą broń QR.");
@@ -1407,6 +1691,19 @@ function formatStationForPlayer(stationId, player) {
   const hide = isFas ? state.settings.hideDescForFascists : state.settings.hideDescForLiberals;
   if (hide) return `#${stationId}`;
   return `#${stationId} (${st ? st.location : "?"})`;
+}
+
+function formatScanTimeTag(scan) {
+  const mode = (state.settings && state.settings.traceTimeMode) || "none";
+  if (mode === "none" || !scan || typeof scan.elapsedSec !== "number") return "";
+  if (mode === "half") {
+    const dur = scan.durationSec || state.settings.choresDuration || 120;
+    return scan.elapsedSec < (dur / 2) ? " [1. połowa rundy]" : " [2. połowa rundy]";
+  }
+  if (mode === "exact") {
+    return ` [zegar ${formatTime(scan.remainingSec || 0)}]`;
+  }
+  return "";
 }
 
 function processPointTransfer(sender, targetId) {
@@ -1440,7 +1737,19 @@ function processPointTransfer(sender, targetId) {
   target.points += 1;
   sender.sentTransferRound = state.round;
   target.receivedTransferRound = state.round;
-  state.transferHistory.push({ round: state.round });
+  state.transferHistory.push({
+    round: state.round,
+    senderId: sender.id,
+    senderRole: sender.role,
+    targetId: target.id,
+    targetRole: target.role
+  });
+  recordTelemetry("TRANSFER_POINT", {
+    senderId: sender.id,
+    senderRole: sender.role,
+    targetId: target.id,
+    targetRole: target.role
+  });
 
   addPrivateLog(sender, `TAJNY PRZELEW: Wysłano 1 PKT Wpływu do gracza ${target.name}.`);
   addPrivateLog(target, `TAJNY PRZELEW: Otrzymałeś 1 PKT Wpływu od gracza ${sender.name}.`);
@@ -1484,15 +1793,15 @@ function processShopPurchase(player, itemId, target1, target2) {
 
   if (itemId === "trace_narrow") {
     const sourceScans = disinfoActive
-      ? state.scanHistory.filter(s => !s.isFascist && s.round >= state.round - 1)
-      : state.scanHistory.filter(s => s.isFascist && s.round >= state.round - 1);
+      ? state.scanHistory.filter(s => s.scored && !s.isFascist && s.round >= state.round - 1)
+      : state.scanHistory.filter(s => s.scored && s.isFascist && s.round >= state.round - 1);
     if (sourceScans.length === 0) {
-      addPrivateLog(player, "ŚLAD FASZYSTY (ZAWĘŻENIE): Brak świeżych śladów z tej ani poprzedniej rundy. Punkty i pula NIE zostały pobrane.");
+      addPrivateLog(player, "ŚLAD FASZYSTY (ZAWĘŻENIE): Brak świeżych punktowanych śladów z tej ani poprzedniej rundy. Punkty i pula NIE zostały pobrane.");
       return;
     }
     const picked = sourceScans[sourceScans.length - 1];
     const otherIds = [...new Set(
-      state.scanHistory.filter(s => s.stationId !== picked.stationId).map(s => s.stationId)
+      state.scanHistory.filter(s => s.scored && s.stationId !== picked.stationId).map(s => s.stationId)
     )];
     while (otherIds.length < 2 && otherIds.length < state.stations.length - 1) {
       const rnd = Math.floor(Math.random() * state.stations.length) + 1;
@@ -1501,7 +1810,7 @@ function processShopPurchase(player, itemId, target1, target2) {
     otherIds.sort(() => Math.random() - 0.5);
     const trio = [picked.stationId, ...otherIds.slice(0, 2)].sort(() => Math.random() - 0.5);
     const names = trio.map(id => formatStationForPlayer(id, player)).join(", ");
-    addPrivateLog(player, `ŚLAD FASZYSTY (ZAWĘŻENIE): Faszysta odbił się ostatnio w jednym z tych miejsc: ${names}.`);
+    addPrivateLog(player, `ŚLAD FASZYSTY (ZAWĘŻENIE): Faszysta odbił się ostatnio w jednym z tych miejsc: ${names}${formatScanTimeTag(picked)}.`);
   }
   else if (itemId === "trace_delayed") {
     if (state.round <= 1) {
@@ -1509,25 +1818,25 @@ function processShopPurchase(player, itemId, target1, target2) {
       return;
     }
     const prevList = disinfoActive
-      ? state.scanHistory.filter(s => !s.isFascist && s.round === state.round - 1)
-      : state.scanHistory.filter(s => s.isFascist && s.round === state.round - 1);
+      ? state.scanHistory.filter(s => s.scored && !s.isFascist && s.round === state.round - 1)
+      : state.scanHistory.filter(s => s.scored && s.isFascist && s.round === state.round - 1);
     if (prevList.length === 0) {
-      addPrivateLog(player, `ŚLAD FASZYSTY (OPÓŹNIONY): Brak danych z rundy ${state.round - 1}. Punkty i pula NIE zostały pobrane.`);
+      addPrivateLog(player, `ŚLAD FASZYSTY (OPÓŹNIONY): Brak punktowanych danych z rundy ${state.round - 1}. Punkty i pula NIE zostały pobrane.`);
       return;
     }
     const chosen = prevList[Math.floor(Math.random() * prevList.length)];
-    addPrivateLog(player, `ŚLAD FASZYSTY (OPÓŹNIONY): W poprzedniej rundzie (R${state.round - 1}) Faszysta zeskanował stację ${formatStationForPlayer(chosen.stationId, player)}.`);
+    addPrivateLog(player, `ŚLAD FASZYSTY (OPÓŹNIONY): W poprzedniej rundzie (R${state.round - 1}) Faszysta zeskanował stację ${formatStationForPlayer(chosen.stationId, player)}${formatScanTimeTag(chosen)}.`);
   }
   else if (itemId === "trace_hot") {
     const allList = disinfoActive
-      ? state.scanHistory.filter(s => !s.isFascist)
-      : state.scanHistory.filter(s => s.isFascist);
+      ? state.scanHistory.filter(s => s.scored && !s.isFascist)
+      : state.scanHistory.filter(s => s.scored && s.isFascist);
     if (allList.length === 0) {
-      addPrivateLog(player, "ŚLAD FASZYSTY (GORĄCE STACJE): Brak skanowań od początku gry. Punkty i pula NIE zostały pobrane.");
+      addPrivateLog(player, "ŚLAD FASZYSTY (GORĄCE STACJE): Brak punktowanych skanowań od początku gry. Punkty i pula NIE zostały pobrane.");
       return;
     }
-    const lastThree = allList.slice(-3).map(s => s.stationId).sort(() => Math.random() - 0.5);
-    const names = lastThree.map(id => formatStationForPlayer(id, player)).join(", ");
+    const lastThree = allList.slice(-3).sort(() => Math.random() - 0.5);
+    const names = lastThree.map(s => `${formatStationForPlayer(s.stationId, player)}${formatScanTimeTag(s)}`).join(", ");
     addPrivateLog(player, `ŚLAD FASZYSTY (GORĄCE STACJE): Ostatnie stacje odwiedzone przez Faszystów (losowa kolejność): ${names}.`);
   }
   else if (itemId === "extra_vote") {
@@ -1601,7 +1910,7 @@ function processShopPurchase(player, itemId, target1, target2) {
   else if (itemId === "fascist_wipe_traces") {
     let removed = false;
     for (let i = state.scanHistory.length - 1; i >= 0; i--) {
-      if (state.scanHistory[i].isFascist) {
+      if (state.scanHistory[i].scored && state.scanHistory[i].isFascist) {
         state.scanHistory.splice(i, 1);
         removed = true;
         break;
@@ -1636,7 +1945,21 @@ function processShopPurchase(player, itemId, target1, target2) {
   player.points -= cfg.cost;
   player.purchasedRound = state.round;
   cfg.remaining -= 1;
-  state.purchaseHistory.push({ round: state.round, itemName: item.name });
+  state.purchaseHistory.push({
+    round: state.round,
+    playerId: player.id,
+    role: player.role,
+    itemId: item.id,
+    itemName: item.name,
+    cost: cfg.cost
+  });
+  recordTelemetry("BUY_ITEM", {
+    playerId: player.id,
+    role: player.role,
+    itemId: item.id,
+    itemName: item.name,
+    cost: cfg.cost
+  });
 }
 
 /* ==================== KONFIGURATOR, EDYCJA STACJI I RANDOMIZER ==================== */
@@ -1660,6 +1983,8 @@ function updateSettingsFromUI() {
   state.settings.liberalCatchupEnabled = document.getElementById("cfg-liberal-catchup").checked;
   state.settings.hideDescForLiberals = document.getElementById("cfg-hide-desc-liberals").checked;
   state.settings.hideDescForFascists = document.getElementById("cfg-hide-desc-fascists").checked;
+  const tModeEl = document.getElementById("cfg-trace-time-mode");
+  if (tModeEl) state.settings.traceTimeMode = tModeEl.value;
   syncConfigToHostOrBroadcast();
 }
 
@@ -1812,6 +2137,147 @@ function rememberShopTarget(key, val) {
   shopTargetSelections[key] = val;
 }
 
+
+/* ==================== UKŁAD EKRANU GŁÓWNEGO (V17) ==================== */
+const DEFAULT_HOST_LAYOUT = {
+  compact: true,
+  widgets: [
+    { id: "board", label: "Plansza Ustaw", col: "left", visible: true },
+    { id: "voting", label: "Głosowanie i Eliminacje", col: "left", visible: true },
+    { id: "players", label: "Parlament / Gracze", col: "right", visible: true },
+    { id: "log", label: "Dziennik Publiczny", col: "right", visible: true },
+    { id: "join_qr", label: "Kod QR do pokoju", col: "right", visible: true },
+    { id: "export", label: "Raport Partii (.JSON)", col: "full", visible: false }
+  ]
+};
+
+function loadHostLayout() {
+  try {
+    const raw = localStorage.getItem("sh_host_layout_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.widgets)) {
+        const knownIds = new Set(parsed.widgets.map(w => w.id));
+        const merged = [...parsed.widgets];
+        DEFAULT_HOST_LAYOUT.widgets.forEach(dw => {
+          if (!knownIds.has(dw.id)) merged.push(Object.assign({}, dw));
+        });
+        return { compact: parsed.compact !== false, widgets: merged };
+      }
+    }
+  } catch (e) {}
+  return {
+    compact: DEFAULT_HOST_LAYOUT.compact,
+    widgets: DEFAULT_HOST_LAYOUT.widgets.map(w => Object.assign({}, w))
+  };
+}
+
+let hostLayout = loadHostLayout();
+
+function saveHostLayout() {
+  try {
+    localStorage.setItem("sh_host_layout_v1", JSON.stringify(hostLayout));
+  } catch (e) {}
+}
+
+function applyHostLayout() {
+  const hostView = document.getElementById("view-host");
+  const colLeft = document.getElementById("host-col-left");
+  const colRight = document.getElementById("host-col-right");
+  const colFull = document.getElementById("host-col-full");
+  if (!hostView || !colLeft || !colRight || !colFull) return;
+
+  hostView.classList.toggle("host-compact", Boolean(hostLayout.compact));
+  const compactCb = document.getElementById("cfg-host-compact");
+  if (compactCb) compactCb.checked = Boolean(hostLayout.compact);
+
+  hostLayout.widgets.forEach(w => {
+    const el = hostView.querySelector(`[data-host-widget="${w.id}"]`);
+    if (!el) return;
+    if (w.col === "left") colLeft.appendChild(el);
+    else if (w.col === "right") colRight.appendChild(el);
+    else colFull.appendChild(el);
+
+    if (w.id === "join_qr") {
+      const canShowQr = (connMode === "PEER_HOST" || connMode === "LAN_HOST");
+      el.style.display = (w.visible && canShowQr) ? "block" : "none";
+    } else if (w.id === "export") {
+      // Jeśli gra się skończyła (state.winner), pokaż panel eksportu nawet gdy był schowany w trakcie gry
+      el.style.display = (w.visible || Boolean(state.winner)) ? "block" : "none";
+    } else {
+      el.style.display = w.visible ? "block" : "none";
+    }
+  });
+}
+
+function toggleHostLayoutEditor() {
+  const ed = document.getElementById("host-layout-editor");
+  if (!ed) return;
+  const opening = ed.style.display === "none";
+  ed.style.display = opening ? "block" : "none";
+  if (opening) renderHostLayoutEditor();
+}
+
+function toggleHostCompactMode(val) {
+  hostLayout.compact = Boolean(val);
+  saveHostLayout();
+  applyHostLayout();
+}
+
+function updateHostWidgetProp(id, prop, val) {
+  const w = hostLayout.widgets.find(x => x.id === id);
+  if (!w) return;
+  w[prop] = val;
+  saveHostLayout();
+  applyHostLayout();
+  renderHostLayoutEditor();
+}
+
+function moveHostWidget(id, dir) {
+  const idx = hostLayout.widgets.findIndex(x => x.id === id);
+  if (idx < 0) return;
+  const target = idx + dir;
+  if (target < 0 || target >= hostLayout.widgets.length) return;
+  const tmp = hostLayout.widgets[idx];
+  hostLayout.widgets[idx] = hostLayout.widgets[target];
+  hostLayout.widgets[target] = tmp;
+  saveHostLayout();
+  applyHostLayout();
+  renderHostLayoutEditor();
+}
+
+function resetHostLayout() {
+  hostLayout = {
+    compact: DEFAULT_HOST_LAYOUT.compact,
+    widgets: DEFAULT_HOST_LAYOUT.widgets.map(w => Object.assign({}, w))
+  };
+  saveHostLayout();
+  applyHostLayout();
+  renderHostLayoutEditor();
+}
+
+function renderHostLayoutEditor() {
+  const list = document.getElementById("host-layout-editor-list");
+  if (!list) return;
+  list.innerHTML = hostLayout.widgets.map((w, idx) => `
+    <div class="layout-editor-row">
+      <label>
+        <input type="checkbox" ${w.visible ? "checked" : ""} onchange="updateHostWidgetProp('${w.id}', 'visible', this.checked)" />
+        <span>${w.label}</span>
+      </label>
+      <div class="layout-editor-controls">
+        <select onchange="updateHostWidgetProp('${w.id}', 'col', this.value)">
+          <option value="left" ${w.col === "left" ? "selected" : ""}>Lewa kolumna</option>
+          <option value="right" ${w.col === "right" ? "selected" : ""}>Prawa kolumna</option>
+          <option value="full" ${w.col === "full" ? "selected" : ""}>Pełna szerokość (dół)</option>
+        </select>
+        <button class="btn btn-sm btn-outline" ${idx === 0 ? "disabled" : ""} onclick="moveHostWidget('${w.id}', -1)">▲</button>
+        <button class="btn btn-sm btn-outline" ${idx === hostLayout.widgets.length - 1 ? "disabled" : ""} onclick="moveHostWidget('${w.id}', 1)">▼</button>
+      </div>
+    </div>
+  `).join("");
+}
+
 function renderAll() {
   renderHostView();
   renderPhoneView();
@@ -1914,6 +2380,18 @@ function renderHostView() {
   plog.innerHTML = state.publicLogs.length
     ? state.publicLogs.map(l => `<div class="log-entry">${l}</div>`).join("")
     : `<div class="log-entry" style="color:var(--ink-muted);">Brak wpisów.</div>`;
+
+  const expBadge = document.getElementById("export-telemetry-badge");
+  if (expBadge) {
+    const evCount = Array.isArray(state.telemetryEvents) ? state.telemetryEvents.length : 0;
+    const errCount = Array.isArray(state.errorLogs) ? state.errorLogs.length : 0;
+    expBadge.textContent = errCount > 0 ? `ZDARZEŃ: ${evCount} | BŁĘDY: ${errCount}` : `ZDARZEŃ: ${evCount}`;
+  }
+  const expPanel = document.getElementById("host-export-panel");
+  if (expPanel) {
+    expPanel.className = state.winner ? "panel panel-liberal" : "panel";
+  }
+  applyHostLayout();
 }
 
 function renderStationsEditor() {
@@ -1962,6 +2440,8 @@ function renderConfigView() {
   document.getElementById("cfg-liberal-catchup").checked = state.settings.liberalCatchupEnabled;
   document.getElementById("cfg-hide-desc-liberals").checked = state.settings.hideDescForLiberals;
   document.getElementById("cfg-hide-desc-fascists").checked = state.settings.hideDescForFascists;
+  const tModeEl = document.getElementById("cfg-trace-time-mode");
+  if (tModeEl) tModeEl.value = state.settings.traceTimeMode || "half";
   document.getElementById("cfg-station-count").value = state.stations.length;
 
   renderStationsEditor();
@@ -2507,6 +2987,25 @@ function loadPersonalNotes() {
   document.getElementById("phone-personal-notes").value = localStorage.getItem("sh_notes_" + myPlayerId) || "";
 }
 
+window.addEventListener("error", evt => {
+  const msg = evt && evt.message ? evt.message : "JS Error";
+  const detail = evt && evt.filename ? `${evt.filename}:${evt.lineno}` : "";
+  if (connMode === "LAN_CLIENT" || connMode === "PEER_CLIENT") {
+    sendActionToHost({ type: "REPORT_ERROR", playerId: myPlayerId, source: "client", message: msg, detail });
+  } else {
+    recordErrorLog("host", msg, detail);
+  }
+});
+
+window.addEventListener("unhandledrejection", evt => {
+  const msg = evt && evt.reason ? String(evt.reason) : "Unhandled Promise Rejection";
+  if (connMode === "LAN_CLIENT" || connMode === "PEER_CLIENT") {
+    sendActionToHost({ type: "REPORT_ERROR", playerId: myPlayerId, source: "client_promise", message: msg });
+  } else {
+    recordErrorLog("host_promise", msg);
+  }
+});
+
 window.addEventListener("DOMContentLoaded", () => {
   // Odblokowanie dzwieku przy pierwszym kliknieciu/dotknieciu (wymog przegladarek mobilnych)
   ["click", "touchstart"].forEach(evt => {
@@ -2515,13 +3014,19 @@ window.addEventListener("DOMContentLoaded", () => {
   if (!bufferWatcherInterval) {
     bufferWatcherInterval = setInterval(checkBufferedEliminationsTick, 1000);
   }
-  checkLanServer();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) forceSyncNow();
+  });
+  window.addEventListener("focus", () => forceSyncNow());
+
   renderConfigView();
   renderAll();
 
   const params = new URLSearchParams(window.location.search);
   const roomParam = params.get("room");
   const lanParam = params.get("lan");
+  const scanParam = params.get("scan");
+
   if (roomParam) {
     const cleanRoom = roomParam.trim().toUpperCase();
     document.getElementById("peer-room-input").value = cleanRoom;
@@ -2540,27 +3045,32 @@ window.addEventListener("DOMContentLoaded", () => {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
 
-  const scanParam = params.get("scan");
   if (scanParam) {
     pendingScanToken = scanParam;
     const banner = document.getElementById("auto-scan-banner");
     banner.style.display = "block";
     banner.innerHTML = `<strong>WYKRYTO KOD QR Z APARATU</strong> — łączenie z sesją gracza...`;
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
 
+  checkLanServer().then(isLanUp => {
+    if (roomParam || lanParam) return;
     const lastMode = localStorage.getItem("sh_last_mode");
     const lastName = localStorage.getItem("sh_last_name");
     const lastRoom = localStorage.getItem("sh_last_room");
 
-    if (lastMode === "LAN" && lastName) {
+    if (lastMode === "LAN_HOST" && isLanUp) {
+      hostLanRoom(true);
+    } else if (lastMode === "LAN" && lastName && isLanUp) {
       document.getElementById("lan-player-name").value = lastName;
-      setTimeout(() => joinLanRoom(), 600);
+      joinLanRoom();
     } else if (lastMode === "PEER" && lastName && lastRoom) {
       document.getElementById("peer-room-input").value = lastRoom;
       document.getElementById("peer-player-name").value = lastName;
-      setTimeout(() => joinOnlineRoom(), 600);
-    } else {
+      joinOnlineRoom();
+    } else if (scanParam) {
+      const banner = document.getElementById("auto-scan-banner");
       banner.innerHTML = `<strong>WYKRYTO KOD QR Z APARATU</strong> — dołącz do pokoju, a skan zostanie zaliczony automatycznie.`;
     }
-    window.history.replaceState({}, document.title, window.location.pathname);
-  }
+  });
 });

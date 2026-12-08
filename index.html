@@ -115,7 +115,10 @@
       <div class="panel">
         <div class="panel-header">
           <span class="panel-title">STATUS POŁĄCZENIA</span>
-          <span id="connection-badge" class="badge">NIEAKTYWNE</span>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <span id="connection-badge" class="badge">NIEAKTYWNE</span>
+            <button class="btn btn-sm btn-outline" onclick="logoutSession()">WYLOGUJ / ZMIEN SESJĘ</button>
+          </div>
         </div>
         <div id="connection-info">
           Wybierz tryb połączenia. Kody QR działają zarówno w skanerze aplikacji, jak i przez natywny aparat telefonu (link z parametrem <code>?scan=TOKEN</code>).
@@ -125,15 +128,33 @@
 
     <!-- ==================== WIDOK 2: EKRAN GŁÓWNY (LAPTOP) ==================== -->
     <section id="view-host" class="view-section">
-      <div class="timer-box">
-        <div id="timer-phase-label" class="timer-phase chores">FAZA 1 // PRACE DOMOWE (SKANOWANIE QR I SKLEP)</div>
-        <div id="timer-display" class="timer-clock">02:00</div>
+      <div class="timer-box timer-bar">
+        <div class="timer-bar-left">
+          <div id="timer-phase-label" class="timer-phase chores">FAZA 1 // PRACE DOMOWE (SKANOWANIE QR I SKLEP)</div>
+          <div id="timer-display" class="timer-clock">02:00</div>
+        </div>
         <div class="timer-controls">
           <button class="btn btn-gold" onclick="timerStart()">START</button>
           <button class="btn btn-outline" style="background:#26221f; color:#f6ebd6; border-color:#5a5248;" onclick="timerPause()">PAUZA</button>
           <button class="btn btn-fascist" onclick="timerSwitchPhase()">PRZEŁĄCZ FAZĘ</button>
           <button class="btn btn-liberal" onclick="nextRound()">NASTĘPNA RUNDA</button>
+          <button class="btn btn-outline" style="background:#26221f; color:#e4b85e; border-color:#b88933;" onclick="toggleHostLayoutEditor()">DOSTOSUJ EKRAN</button>
         </div>
+      </div>
+
+      <div id="host-layout-editor" class="panel" style="display:none; background:#fffcf5;">
+        <div class="panel-header">
+          <span class="panel-title">EDYTOR UKŁADU EKRANU GŁÓWNEGO</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-outline" onclick="resetHostLayout()">PRZYWRÓĆ DOMYŚLNY</button>
+            <button class="btn btn-sm btn-fascist" onclick="toggleHostLayoutEditor()">ZAMKNIJ</button>
+          </div>
+        </div>
+        <label class="checkbox-row" style="margin-bottom:12px;">
+          <input type="checkbox" id="cfg-host-compact" checked onchange="toggleHostCompactMode(this.checked)" />
+          <span><strong>Tryb kompaktowy (na 1 ekran laptopa)</strong> — mniejsze odstępy i szersza kolumna planszy, żeby najważniejsze elementy mieściły się bez przewijania.</span>
+        </label>
+        <div id="host-layout-editor-list"></div>
       </div>
 
       <div id="victory-banner" class="alert-box" style="display:none; font-size:1.1rem; font-weight:700; text-align:center;"></div>
@@ -145,9 +166,9 @@
         <div id="host-bets-results"></div>
       </div>
 
-      <div class="grid-2">
-        <div>
-          <div class="panel">
+      <div class="host-grid" id="host-grid">
+        <div class="host-col" id="host-col-left">
+          <div class="panel" data-host-widget="board">
             <div class="panel-header">
               <span class="panel-title">PLANSZA USTAW // <span id="host-board-label">7-8 GRACZY</span></span>
               <span class="badge badge-gold">RUNDA <span id="host-round-num">1</span></span>
@@ -169,7 +190,7 @@
               <div id="fascist-track" class="board-track fascist-track"></div>
             </div>
 
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px; border-top:2px solid var(--border); padding-top:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:8px; border-top:2px solid var(--border); padding-top:8px;">
               <div>
                 <strong>ODRZUCONE RZĄDY:</strong>
                 <span id="election-tracker" class="badge badge-fascist">0 / 3</span>
@@ -181,65 +202,91 @@
             </div>
           </div>
 
-          <div class="panel">
+          <div class="panel" data-host-widget="voting">
             <div class="panel-header">
               <span class="panel-title">GŁOSOWANIE I ELIMINACJE</span>
               <span id="buffered-elim-badge" class="badge badge-fascist">BUFOR: 0</span>
             </div>
-            <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-              <button class="btn btn-liberal" onclick="openVoting()">OTWÓRZ GŁOSOWANIE</button>
-              <button class="btn" onclick="tallyVotes()">PODSUMUJ GŁOSY</button>
-              <button class="btn btn-gold" onclick="nextRound()">NASTĘPNA RUNDA</button>
-              <button class="btn btn-fascist" onclick="resolveEliminations()">ROZLICZ BUFOR TERAZ (AWARYJNIE)</button>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
+              <button class="btn btn-sm btn-liberal" onclick="openVoting()">OTWÓRZ GŁOSOWANIE</button>
+              <button class="btn btn-sm" onclick="tallyVotes()">PODSUMUJ GŁOSY</button>
+              <button class="btn btn-sm btn-gold" onclick="nextRound()">NASTĘPNA RUNDA</button>
+              <button class="btn btn-sm btn-fascist" onclick="resolveEliminations()">ROZLICZ BUFOR TERAZ</button>
             </div>
             <div id="vote-result-box" class="info-box" style="display:none;"></div>
 
-            <div style="margin-top:10px;">
+            <div style="margin-top:8px;">
               <label>POZOSTAŁA PULA W SKLEPIE WPŁYWÓW</label>
-              <div id="host-shop-summary" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
+              <div id="host-shop-summary" style="display:flex; flex-wrap:wrap; gap:5px; margin-top:5px;"></div>
             </div>
           </div>
         </div>
 
-        <div>
-          <div id="host-join-qr-panel" class="panel panel-liberal" style="display:none;">
-            <div class="panel-header">
-              <span class="panel-title">DOŁĄCZ DO POKOJU (KOD QR)</span>
-              <span id="host-room-code-badge" class="badge badge-liberal"></span>
-            </div>
-            <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
-              <div id="host-join-qr-canvas" style="background:#fff; padding:8px; border:2px solid var(--ink); flex-shrink:0;"></div>
-              <div style="flex:1; min-width:180px;">
-                <p style="font-size:0.82rem; margin-bottom:8px;">
-                  Zeskanuj aparatem telefonu, aby od razu dołączyć do pokoju bez wpisywania kodu.
-                </p>
-                <div style="font-size:0.75rem; word-break:break-all; background:#fffcf5; padding:6px 8px; border:1.5px solid var(--ink); margin-bottom:8px;" id="host-join-url-text"></div>
-                <button class="btn btn-sm btn-outline" onclick="copyJoinUrl()">KOPIUJ LINK</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="panel">
+        <div class="host-col" id="host-col-right">
+          <div class="panel" data-host-widget="players">
             <div class="panel-header">
               <span class="panel-title">PARLAMENT // GRACZE</span>
               <button class="btn btn-sm btn-fascist" onclick="startGameAndAssignRoles()">ROZPOCZNIJ / LOSUJ ROLE</button>
             </div>
-            <div style="display:flex; gap:6px; margin-bottom:12px;">
-              <input type="text" id="host-add-player-input" aria-label="Imię nowego gracza" />
+            <div style="display:flex; gap:6px; margin-bottom:10px;">
+              <input type="text" id="host-add-player-input" aria-label="Imię nowego gracza" placeholder="Imię gracza..." />
               <button class="btn btn-sm" onclick="addPlayerFromHost()">DODAJ</button>
             </div>
             <div id="host-players-list"></div>
           </div>
 
-          <div class="panel">
+          <div class="panel" data-host-widget="log">
             <div class="panel-header">
               <span class="panel-title">DZIENNIK PUBLICZNY</span>
               <button class="btn btn-sm btn-outline" onclick="clearPublicLog()">WYCZYŚĆ</button>
             </div>
             <div id="host-public-log" class="log-list"></div>
           </div>
+
+          <div id="host-join-qr-panel" class="panel panel-liberal" data-host-widget="join_qr" style="display:none;">
+            <div class="panel-header">
+              <span class="panel-title">DOŁĄCZ DO POKOJU (KOD QR)</span>
+              <span id="host-room-code-badge" class="badge badge-liberal"></span>
+            </div>
+            <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+              <div id="host-join-qr-canvas" style="background:#fff; padding:6px; border:2px solid var(--ink); flex-shrink:0;"></div>
+              <div style="flex:1; min-width:160px;">
+                <p style="font-size:0.8rem; margin-bottom:6px;">
+                  Zeskanuj aparatem telefonu, aby dołączyć do pokoju.
+                </p>
+                <div style="font-size:0.72rem; word-break:break-all; background:#fffcf5; padding:5px 7px; border:1.5px solid var(--ink); margin-bottom:6px;" id="host-join-url-text"></div>
+                <button class="btn btn-sm btn-outline" onclick="copyJoinUrl()">KOPIUJ LINK</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="host-export-panel" class="panel" data-host-widget="export">
+            <div class="panel-header">
+              <span class="panel-title">RAPORT PARTII I EKSPORT (.JSON)</span>
+              <span id="export-telemetry-badge" class="badge">ZDARZEŃ: 0</span>
+            </div>
+            <div class="form-row">
+              <label for="export-winner-override">Wynik partii (opcjonalnie, np. gdy Hitler został Kanclerzem przy stole)</label>
+              <select id="export-winner-override">
+                <option value="">Automatyczny (z planszy / egzekucji)</option>
+                <option value="ZWYCIĘSTWO FASZYSTÓW (HITLER KANCLERZEM)">Faszyści — Hitler wybrany Kanclerzem</option>
+                <option value="ZWYCIĘSTWO LIBERAŁÓW (RĘCZNE)">Liberałowie (zakończenie przy stole)</option>
+                <option value="ZWYCIĘSTWO FASZYSTÓW (RĘCZNE)">Faszyści (zakończenie przy stole)</option>
+                <option value="GRA PRZERWANA / TEST">Gra przerwana / testowa</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="export-host-note">Komentarz do partii (1 zdanie kontekstu ze stołu — do balansu)</label>
+              <textarea id="export-host-note" rows="2" style="min-height:48px;" placeholder="Np. Faszyści wygrali, bo Hitler trafił broń w 1. rundzie, a Liberałowie nie kupowali Śladu."></textarea>
+            </div>
+            <button class="btn btn-gold" style="width:100%;" onclick="exportGameReportJson()">POBIERZ RAPORT GRY (.JSON)</button>
+            <div id="export-status-text" style="font-size:0.74rem; margin-top:6px; color:var(--ink-muted);">
+              Plik zawiera pełne dane (role, skany, zakupy, przelewy, błędy JS i Twój komentarz) bez ujawniania ich na ekranie podczas gry.
+            </div>
+          </div>
         </div>
       </div>
+      <div id="host-col-full"></div>
     </section>
 
     <!-- ==================== WIDOK 3: USTAWIENIA / QR / SKLEP ==================== -->
@@ -297,6 +344,14 @@
             <div class="form-row">
               <label for="cfg-base-url">Bazowy adres URL dla kodów QR (aparat natywny)</label>
               <input type="text" id="cfg-base-url" onchange="updateSettingsFromUI()" />
+            </div>
+            <div class="form-row">
+              <label for="cfg-trace-time-mode">Czas skanowania w Śladzie Faszysty</label>
+              <select id="cfg-trace-time-mode" onchange="updateSettingsFromUI()">
+                <option value="none">Wyłączony (tylko stacja)</option>
+                <option value="half" selected>Przybliżony (1. lub 2. połowa rundy — zbalansowane)</option>
+                <option value="exact">Dokładny czas na zegarze (mocne dla Liberałów)</option>
+              </select>
             </div>
 
             <label style="margin-top:10px;">REGUŁY ROZGRYWKI (WŁĄCZ / WYŁĄCZ)</label>
@@ -424,6 +479,7 @@
           <div class="player-status-badges">
             <span class="badge badge-gold"><span id="phone-points">0</span> PKT WPŁYWU</span>
             <span class="badge badge-liberal" id="phone-alive-badge">ŻYWY</span>
+            <button class="btn btn-sm btn-outline" style="padding:3px 8px; font-size:0.7rem;" onclick="logoutSession()">WYLOGUJ</button>
           </div>
         </div>
 
